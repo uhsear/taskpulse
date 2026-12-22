@@ -59,8 +59,9 @@ import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from itertools import zip_longest
+from unittest import mock
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 # Task Scheduler status codes (SCHED_S_*). These are "success" HRESULTs that mean
 # something other than "the job ran and worked".
@@ -149,6 +150,10 @@ LOGON_KINDS = {
     "s4u": "s4u", "password": "password", "interactivetokenorpassword": "password",
     "interactiveorpassword": "password", "serviceaccount": "service",
 }
+# Variables that hold the same folder for every account of a machine.
+MACHINE_VARS = re.compile(
+    r"%(SystemRoot|windir|SystemDrive|ProgramFiles|ProgramFiles\(x86\)|ProgramData)%", re.I)
+
 # Built-in accounts, by SID and by name, with any "NT AUTHORITY\" and spaces removed.
 SERVICE_ACCOUNTS = {
     "s-1-5-18": "SYSTEM", "system": "SYSTEM", "localsystem": "SYSTEM",
@@ -1401,7 +1406,27 @@ def logon_minorities(tasks):
     return found
 
 
-def lint_task(task, local_drives=("C",), now=None):
+def program_missing(exe, local, stat=os.stat):
+    """True when the program is a full path on a local drive of this machine and no file is there.
+
+    A share, a mapped drive, a bare name and a variable of the account (%TEMP%) are not judged:
+    the run-as account can see something else there. A path that cannot be read is not missing.
+    """
+    path = MACHINE_VARS.sub(lambda hit: os.environ.get(hit.group(1), hit.group(0)), unquote(exe))
+    if "%" in path or not re.match(r"[A-Za-z]:[\\/]", path) or path[0].upper() not in local:
+        return False
+    for name in (path, path + ".exe"):
+        try:
+            stat(name)
+            return False
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return False
+    return True
+
+
+def lint_task(task, local_drives=("C",), now=None, missing=None):
     """Configuration findings for one task. Pure: task dict in, list of finding dicts out.
 
     `task` is a read_tasks() row or a parse_task_xml() row: it needs logon_type,
@@ -1413,6 +1438,7 @@ def lint_task(task, local_drives=("C",), now=None):
     A task with a `settings` dict, as both readers give, is also judged for the ways it skips
     runs without an error, with the schema defaults applied to what it leaves out (see
     SETTING_DEFAULTS). `now` turns on the one check that needs a clock, an expired trigger.
+    `missing` turns on the one check that looks at this machine's disk, see program_missing().
     """
     name = full_task_name(task)
     findings = []
@@ -1501,6 +1527,11 @@ def lint_task(task, local_drives=("C",), now=None):
                     "Start In is empty, so the script runs in %s and any relative path it opens "
                     "resolves there" % SYSTEM32)
 
+        if missing and missing(exe, local):
+            add("Error", "program-missing",
+                "%s does not exist on this machine, so the task cannot start (0x80070002)"
+                % shown_program(exe))
+
         bare = unquote(exe)
         stem = re.sub(r"\.exe$", "", bare.lower())
         if bare and not re.search(r"[\\/%]", bare) and stem not in SYSTEM_PROGRAMS:
@@ -1539,14 +1570,14 @@ def lint_task(task, local_drives=("C",), now=None):
     return findings
 
 
-def lint_rows(tasks, local_drives=("C",), show_ok=False, now=None):
+def lint_rows(tasks, local_drives=("C",), show_ok=False, now=None, missing=None):
     """Findings for every enabled task, Errors first. show_ok adds one OK row per clean task."""
     rows = []
     # ponytail: a disabled task cannot fail a run, so it is not linted; re-enable, re-lint.
     tasks = [task for task in tasks if task.get("enabled", True)]
     minority = logon_minorities(tasks)
     for task in tasks:
-        found = lint_task(task, local_drives, now)
+        found = lint_task(task, local_drives, now, missing)
         if full_task_name(task) in minority:
             found.append({"task": full_task_name(task), "severity": "Warning",
                           "check": "logon-minority", "detail": minority[full_task_name(task)]})
@@ -3689,6 +3720,32 @@ def self_test():
     check(finding_checks(job(command='"C:\\Program Files\\Vendor\\tool.exe"', arguments="")) == [],
           "a quoted absolute program path is fine: only Start In chokes on quotes")
 
+    disk = {r"C:\py\python.exe": None, r"C:\locked\a.exe": PermissionError(),
+            r"C:\file\a.exe": NotADirectoryError()}
+
+    def stat_disk(path):
+        error = disk.get(path, FileNotFoundError())
+        if error:
+            raise error
+
+    def is_missing(exe):
+        return program_missing(exe, {"C"}, stat_disk)
+    check(is_missing(r"C:\old\python.exe") and is_missing(r"C:\file\a.exe")
+          and is_missing(r'"c:\old\python.exe"') and not is_missing(r"C:\py\python.exe"),
+          "a program that is not on the disk is missing  <-- pinned defect")
+    check(not is_missing(r"C:\py\python"), "a program named without .exe is found")
+    check(not is_missing(r"C:\locked\a.exe"), "a program this account cannot see is not missing")
+    check(not any(map(is_missing, ("python.exe", "", r"D:\old\a.exe", "\\" * 2 + r"nas01\jobs\a.exe",
+                                   r"%TEMP%\a.exe", r"C:\%USERNAME%\a.exe"))),
+          "a bare name, a mapped drive, a share and a variable are not judged")
+    with mock.patch.dict(os.environ, {"SystemRoot": "C:\\py"}):
+        check(not is_missing(r"%SystemRoot%\python.exe") and is_missing(r"%SystemRoot%\b.exe"),
+              "a variable of the machine is expanded")
+    gone = lint_task(job(command=r"C:\old\python.exe"), missing=lambda exe, local: True)
+    check([(f["severity"], f["check"]) for f in gone] == [("Error", "program-missing")]
+          and r"C:\old\python.exe does not exist" in gone[0]["detail"],
+          "a missing program is an Error that names it")
+
     two = job()
     two["actions"] = two["actions"] + [{"executable": "python.exe", "arguments": "",
                                         "working_directory": r"C:\jobs"}]
@@ -4807,6 +4864,15 @@ def self_test():
                   "log oldest first, not a newest-first cold start  <-- pinned defect")
             module["run_powershell"] = real_bridge
             module["read_run_events"] = serve(history)
+            real_missing = module["program_missing"]
+            module["program_missing"] = lambda exe, local: local == {"C"}
+            code, out, err = cli("--lint", "--match", "etl")
+            check(code == 2 and "program-missing" in out,
+                  "--lint of the live inventory looks for each program  <-- pinned defect")
+            code, out, err = cli("--lint", loose)
+            check("program-missing" not in out, "--lint PATH does not: the file can come from "
+                  "another machine")
+            module["program_missing"] = lambda exe, local: False
             code, out, err = cli("--lint")
             check(code == 2 and "interactive-only" in out and "start-in-missing" in out
                   and "stock" not in out, "--lint alone lints the live inventory")
@@ -5180,6 +5246,7 @@ def self_test():
             check(code == 1 and "not reachable" in err, "a failed inventory read exits 1")
         finally:
             module["read_tasks"], module["read_run_events"] = real_readers
+            module["program_missing"] = real_missing
             module["run_powershell"] = real_bridge
     finally:
         shutil.rmtree(scratch)
@@ -5538,7 +5605,10 @@ def main(argv=None):
             history = "incomplete" if incomplete else "complete"
 
     if lint:
-        rows = lint_rows(tasks, args.local_drives.split(","), args.show_ok, now)
+        # An export can come from another machine, and a 32-bit Python is shown another System32.
+        here = not args.lint and sys.maxsize > 2 ** 32
+        rows = lint_rows(tasks, args.local_drives.split(","), args.show_ok, now,
+                         program_missing if here else None)
     else:
         rows = [evaluate(task, now, run_summary.get(full_task_name(task)), history,
                          fates.get(full_task_name(task))) for task in tasks]

@@ -202,10 +202,10 @@ PASS  importing taskpulse runs nothing and prints nothing
 PASS  the import probe writes no .pyc beside the script  <-- pinned defect
 os message table: present
 --------------------------------------------------------------------
-733 assertions, 0 failed
+741 assertions, 0 failed
 ```
 
-The same command prints `733 assertions, 0 failed` on Windows with Python 3.13, 3.12 and 3.9, and
+The same command prints `741 assertions, 0 failed` on Windows with Python 3.13, 3.12 and 3.9, and
 on Ubuntu with Python 3.12. On Linux there is no OS message table, so the line above the footer
 rule reads `os message table: absent, so its assertions check the unmapped fallback`. Six
 assertions then check the `unmapped result 0x...` text instead of the Windows wording, and the
@@ -325,7 +325,7 @@ cd taskpulse
 python taskpulse.py --self-test
 ```
 
-That is the whole setup. `--self-test` runs 733 assertions with no network, no credentials and
+That is the whole setup. `--self-test` runs 741 assertions with no network, no credentials and
 no Task Scheduler access, so it passes on a locked-down box. Then run
 `python taskpulse.py` for the health report, `python taskpulse.py --lint` for the lint, or
 `python taskpulse.py --diff old.xml new.xml` to compare two exports.
@@ -435,6 +435,7 @@ these checks. A finding is an `Error` when the next run cannot work as configure
 | `start-in-quoted` | Error | `Start In` holds a quote, at one end or both. |
 | `start-in-relative` | Error | `Start In` is not an absolute path. |
 | `start-in-missing` | Error with a relative path, Warning for a script | `Start In` is empty. It is an Error when the action names a relative file path that the lint can see, and a Warning when it runs a script that might open one. A body run by `cmd /c` or `powershell -Command` that starts with `cd`, `pushd` or `Set-Location` and an absolute folder is exempt, quoted or not. An absolute folder starts with a drive and a separator, with `\`, or with a `%VARIABLE%`, or in PowerShell with a `$variable`. A relative folder, as in `cd scripts`, is not exempt, because it resolves against `C:\Windows\System32` too. A `cd` later in the body comes too late and is not exempt. In `cmd`, four more are not exempt: `cd %JOBS%` without `/d`, because the variable can name another drive; `cd D:\jobs` without `/d`, because it keeps the current drive; `cd C:`, which only prints that drive's current folder; and `cd \\server\share`, because `cmd` cannot make a share its current folder. `pushd \\server\share` maps the share and is exempt. |
+| `program-missing` | Error | The program's full path is on a local drive (`--local-drives`) and no file is there, with or without `.exe`. Only a live `--lint` looks, because an export can come from another machine. A share, a bare name and a variable of the account such as `%TEMP%` are not judged, and a path that this account cannot read is not called missing. |
 | `bare-program` | Warning | The program has no folder, such as `python.exe`, and is not one of the Windows programs that are on every account's `PATH`. |
 | `no-time-limit` | Warning | `ExecutionTimeLimit` is zero (`PT0S`, "run indefinitely") and `MultipleInstancesPolicy` is not `StopExisting`. A hung run never ends. Under the default policy, `IgnoreNew`, every later launch is dropped without an error, and under `Queue` they wait behind it. Under `Parallel` they pile up beside it. Only `IgnoreNew` drops launches, so only its finding names event `322` ("Launch request ignored, instance already running"), which `--history` reads. |
 | `run-conditions` | Warning | `RunOnlyIfIdle` or `RunOnlyIfNetworkAvailable` is true. The task is set to run only while the computer is idle, or only while a network is available, so a trigger that fires while that is false can leave the run unstarted, and `Last Run Result` still shows the previous run. |
@@ -1065,8 +1066,8 @@ apart gets ignored the first night it reports one.
 * **A console shows what its code page can.** Printed to a console or a pipe, a character
   that the console's code page cannot encode, such as a task name in Chinese on a cp1252
   console, prints as `\uXXXX`. `--out` with `--apply` writes UTF-8 and keeps it.
-* **Offline, a path is text.** The lint never checks that a program, a script, a `Start In`
-  folder or a share exists, or that an account holds permission on it. It judges only what the
+* **Offline, a path is text.** The lint of an export never checks that a program exists. No lint checks
+  that a script, a `Start In` folder or a share exists, or that an account holds permission on it. It judges only what the
   configuration says.
 * **Disabled tasks are not linted.** A disabled task cannot fail a run. Re-enable it, then lint.
   A disabled trigger is left out in the same way, in the lint and in the health report.
@@ -1393,7 +1394,7 @@ apart gets ignored the first night it reports one.
 * **There is no network path**, so there is nothing to test against a stub server.
 * **Mutation survivors are test gaps, not wrong output today.** A sweep of 1839 mutants of the
   non-test code (a flipped comparison, an `and`/`or` swap, a dropped branch, a constant moved by
-  one, a swapped severity or state string) was run against the self-test at 680 assertions, a count that has since grown to 733. It
+  one, a swapped severity or state string) was run against the self-test at 680 assertions, a count that has since grown to 741. It
   killed 1716, and 123 survived. Most survivors are equivalent mutants or unused constants. Six
   gaps were real, and none gave a wrong output. After the sweep the self-test pinned the detail
   text of the Running-state `STUCK` rule and three boundaries: a refusal at exactly the 7-day
